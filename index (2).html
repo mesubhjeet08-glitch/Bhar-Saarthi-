@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>भार Sarathi</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#FF671F">
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+body{background:#e5e7eb;margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.hide-scrollbar::-webkit-scrollbar{display:none}.hide-scrollbar{-ms-overflow-style:none;scrollbar-width:none}
+@keyframes popIn{0%{transform:scale(.8);opacity:0}100%{transform:scale(1);opacity:1}}
+.logo-anim{animation:popIn .8s cubic-bezier(.175,.885,.32,1.275) forwards}
+@keyframes smoothFade{0%{opacity:0;transform:scale(.95)}100%{opacity:1;transform:scale(1)}}
+.fade-in-anim{animation:smoothFade .5s cubic-bezier(.16,1,.3,1) forwards}
+.leaflet-marker-icon{transition:margin .15s linear,transform .15s linear}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+/* ======================= सर्वर (Supabase) ======================= */
+const sb = supabase.createClient('https://awtdccalerfhhejtedxu.supabase.co', 'sb_publishable_z_w6hFMuPzpp23y6vOwInw_MpcwjW6k');
+const must = async (q) => { const { data, error } = await q; if (error) throw error; return data; };
+const rpc = (name, args) => must(sb.rpc(name, args));
+const ACTIVE = ['ASSIGNED', 'ARRIVED', 'IN_TRANSIT'];
+const phone91 = (p) => '+91' + String(p).replace(/\D/g, '').slice(-10);
+// असली SMS (DLT) आने पर सिर्फ़ यह auth वाला हिस्सा बदलना है
+const auth = {
+    send: (phone) => must(sb.auth.signInWithOtp({ phone })),
+    verify: (phone, token) => must(sb.auth.verifyOtp({ phone, token, type: 'sms' })),
+};
+// असली Razorpay आने पर सिर्फ़ यह payments वाला हिस्सा बदलना है
+const payments = { balance: () => rpc('wallet_balance'), topup: (a) => rpc('topup', { a }) };
+const store = {
+    get: (k) => localStorage.getItem('bs_' + k),
+    set: (k, v) => localStorage.setItem('bs_' + k, v),
+    wipe: () => Object.keys(localStorage).filter((k) => k.startsWith('bs_')).forEach((k) => localStorage.removeItem(k)),
+};
+const errText = (e) => (e && e.message) || 'कुछ गड़बड़ हुई';
+
+/* ======================= लोगो और आइकन ======================= */
+const Chakra = () => (
+    <svg viewBox="0 0 28 24" style={{ display: 'inline-block', width: '.72em', height: '.62em', verticalAlign: 'baseline' }} fill="none" stroke="#06038D">
+        <circle cx="12" cy="12" r="10.5" strokeWidth="2.5" />
+        {Array.from({ length: 24 }, (_, i) => <line key={i} x1="12" y1="12" x2={12 + 10 * Math.cos(i * Math.PI / 12)} y2={12 + 10 * Math.sin(i * Math.PI / 12)} strokeWidth=".8" />)}
+        <circle cx="12" cy="12" r="2.2" fill="#06038D" />
+        <path d="M25 2V23" strokeWidth="3.5" />
+    </svg>
+);
+const AppLogo = ({ className = '' }) => (
+    <div className={`flex justify-center ${className}`}>
+        <span aria-label="भार Sarathi" style={{ fontWeight: 900, whiteSpace: 'nowrap', fontSize: className.includes('w-32') || !className ? '22px' : '44px' }}>
+            <span style={{ color: '#FF671F' }}>भार </span><span style={{ color: '#0B3D91' }}>S<Chakra />rathi</span>
+        </span>
+    </div>
+);
+const Ico = ({ d, c = 'w-5 h-5', extra }) => <svg className={c} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d={d}></path>{extra}</svg>;
+const MapIcon = () => <Ico d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" extra={<circle cx="12" cy="10" r="3"></circle>} />;
+const PhoneIcon = () => <Ico d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />;
+const UserIcon = () => <Ico c="w-6 h-6" d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" extra={<circle cx="12" cy="7" r="4"></circle>} />;
+const ChevronLeftIcon = () => <Ico c="w-6 h-6" d="M15 18l-6-6 6-6" />;
+const CameraIcon = () => <Ico d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" extra={<circle cx="12" cy="13" r="4"></circle>} />;
+const StarIcon = ({ filled }) => <svg className="w-8 h-8" viewBox="0 0 24 24" fill={filled ? '#FBBF24' : 'none'} stroke="#FBBF24" strokeWidth="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>;
+const CheckCircle = ({ className = 'w-16 h-16 text-green-500' }) => <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>;
+const ClockIcon = () => <svg className="w-16 h-16 text-yellow-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>;
+
+/* ======================= छोटे हिस्से ======================= */
+const BASE_VEHICLES = [
+    { vehicle: 'bike', label: 'Bike', max_kg: 20 },
+    { vehicle: 'auto', label: 'Auto/Tempo', max_kg: 500 },
+    { vehicle: 'magic', label: 'Magic', max_kg: 750 },
+    { vehicle: 'pickup', label: 'Pickup', max_kg: 1500 },
+];
+const VEHICLE_ICON = { bike: '🏍️', auto: '🛺', magic: '🚐', pickup: '🛻' };
+const STATUS_TEXT = { REQUESTED: 'ड्राइवर खोज रहे हैं…', ASSIGNED: 'ड्राइवर आपके पास आ रहा है', ARRIVED: 'ड्राइवर पिकअप पर पहुँच गया', IN_TRANSIT: 'सामान रास्ते में है', DELIVERED: 'डिलीवरी पूरी हुई', CANCELLED: 'बुकिंग रद्द' };
+
+const Button = ({ children, onClick, variant = 'primary', className = '', disabled = false }) => {
+    const [busy, setBusy] = useState(false);
+    const off = disabled || busy;
+    const base = `w-full py-3 rounded-xl font-bold text-center transition-all duration-200 shadow-sm ${off ? 'pointer-events-none opacity-50 bg-gray-300 text-gray-500 border-none' : 'pointer-events-auto cursor-pointer active:scale-[0.98]'}`;
+    const styles = {
+        primary: 'bg-orange-500 text-white hover:bg-orange-600 shadow-[0_4px_14px_0_rgba(255,103,31,0.39)]',
+        secondary: 'bg-white text-black border-2 border-gray-200 hover:border-orange-400',
+        outline: 'bg-transparent text-orange-600 border border-orange-400 hover:bg-orange-50',
+        danger: 'bg-red-50 text-red-600 border border-red-200 hover:bg-red-100',
+        success: 'bg-green-600 text-white hover:bg-green-700 shadow-[0_4px_14px_0_rgba(22,163,74,0.39)]',
+    };
+    const run = async () => { if (!onClick) return; setBusy(true); try { await onClick(); } catch (e) { alert(errText(e)); } setBusy(false); };
+    return <button onClick={run} className={`${base} ${!off && styles[variant]} ${className}`} disabled={off}>{children}</button>;
+};
+
+const ScreenWrapper = React.memo(({ children, transparent = false }) => (
+    <div className={`absolute inset-0 z-10 flex flex-col ${transparent ? 'pointer-events-none' : 'pointer-events-auto bg-gray-50 fade-in-anim'}`}>{children}</div>
+));
+
+const OtpInput = ({ length = 6, value, onChange }) => {
+    const refs = useRef([]);
+    const arr = value.padEnd(length, ' ').split('').slice(0, length);
+    const change = (e, i) => {
+        const v = e.target.value.replace(/[^0-9]/g, '');
+        if (v.length > 1) { const p = v.slice(0, length); onChange(p.padEnd(length, ' ')); refs.current[Math.min(p.length, length - 1)]?.focus(); return; }
+        const n = value.padEnd(length, ' ').split(''); n[i] = v || ' '; onChange(n.join(''));
+        if (v && i < length - 1) refs.current[i + 1]?.focus();
+    };
+    const key = (e, i) => {
+        if (e.key !== 'Backspace') return;
+        e.preventDefault();
+        const n = value.padEnd(length, ' ').split('');
+        if (n[i] !== ' ') { n[i] = ' '; onChange(n.join('')); }
+        else if (i > 0) { n[i - 1] = ' '; onChange(n.join('')); refs.current[i - 1]?.focus(); }
+    };
+    return (
+        <div className="flex justify-between w-full space-x-1 sm:space-x-2">
+            {arr.map((ch, i) => <input key={i} ref={(el) => refs.current[i] = el} type="text" inputMode="numeric" maxLength={length} value={ch.trim()} onChange={(e) => change(e, i)} onKeyDown={(e) => key(e, i)} className="w-10 h-12 sm:w-12 sm:h-14 text-center text-xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:border-orange-400 bg-gray-50 focus:bg-white shadow-sm transition" />)}
+        </div>
+    );
+};
+
+// KYC फ़ोटो सीधे Supabase Storage में जाती है
+const DocUpload = ({ label, required, path, uid }) => {
+    const [state, setState] = useState('');
+    const [thumb, setThumb] = useState(null);
+    const pick = async (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        setState('अपलोड हो रहा है…');
+        try {
+            await must(sb.storage.from('kyc').upload(`${uid}/${path}`, f, { upsert: true, contentType: f.type }));
+            setThumb(URL.createObjectURL(f)); setState('✔ हो गया');
+        } catch (err) { setState('✖ ' + errText(err)); }
+    };
+    return (
+        <div className="flex justify-between items-center p-3 border border-gray-200 rounded-lg bg-gray-50 mb-2">
+            <div className="flex items-center space-x-3">
+                {thumb ? <img src={thumb} className="w-10 h-10 object-cover rounded shadow-sm border border-gray-200" /> : <div className="w-10 h-10 bg-white border border-gray-200 rounded flex items-center justify-center text-gray-400"><CameraIcon /></div>}
+                <div>
+                    <span className="text-sm font-medium text-gray-800">{label} {required && <span className="text-red-500">*</span>}</span>
+                    {state && <p className="text-xs text-gray-500">{state}</p>}
+                </div>
+            </div>
+            <label className="text-xs font-bold text-orange-600 bg-orange-100 px-3 py-1.5 rounded cursor-pointer hover:bg-orange-200 transition">
+                अपलोड
+                <input type="file" className="hidden" accept="image/*" onChange={pick} />
+            </label>
+        </div>
+    );
+};
+
+const AddressSearch = React.memo(({ placeholder, value, onSelect }) => {
+    const [query, setQuery] = useState('');
+    const [results, setResults] = useState([]);
+    const [open, setOpen] = useState(false);
+    const timer = useRef(null);
+    useEffect(() => { if (value && value.name) setQuery(value.name); }, [value]);
+    const search = (e) => {
+        const v = e.target.value; setQuery(v);
+        clearTimeout(timer.current);
+        if (v.length < 3) { setResults([]); setOpen(false); return; }
+        timer.current = setTimeout(async () => {
+            try {
+                const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(v)}&format=json&addressdetails=1&limit=8&countrycodes=in`);
+                setResults(await r.json()); setOpen(true);
+            } catch (err) {}
+        }, 500);
+    };
+    const choose = (it) => { setQuery(it.display_name); setOpen(false); onSelect({ name: it.display_name, lat: parseFloat(it.lat), lon: parseFloat(it.lon) }); };
+    return (
+        <div className="relative flex-1 pointer-events-auto">
+            <input type="text" placeholder={placeholder} value={query} onChange={search} onFocus={() => results.length > 0 && setOpen(true)} className="w-full bg-transparent text-sm font-medium outline-none py-1 text-gray-800 placeholder-gray-400" />
+            {open && (
+                <div className="absolute top-8 left-0 right-0 bg-white border border-gray-200 shadow-xl rounded-lg max-h-56 overflow-y-auto z-[60]">
+                    {results.map((r, i) => {
+                        const parts = r.display_name.split(',');
+                        return (
+                            <div key={i} className="p-3 text-xs border-b border-gray-100 cursor-pointer hover:bg-orange-50 text-left" onClick={() => choose(r)}>
+                                <div className="font-bold text-gray-800 truncate">{parts[0]}</div>
+                                <div className="text-gray-500 truncate mt-0.5">{parts.slice(1).join(',').trim()}</div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+});
+
+const LeafletMap = ({ pickup, drop, routeGeometry, onMapClick, driverLoc, me }) => {
+    const ref = useRef(null);
+    const map = useRef(null);
+    const layers = useRef({});
+    const clickRef = useRef(onMapClick);
+    clickRef.current = onMapClick;
+    const dot = (color, size = 16) => L.divIcon({ className: '', html: `<div style="width:${size}px;height:${size}px;background:${color};border-radius:50%;border:2px solid white;box-shadow:0 2px 4px rgba(0,0,0,.4)"></div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+    const put = (key, pos, icon, z = 0) => {
+        const m = map.current;
+        if (layers.current[key]) { m.removeLayer(layers.current[key]); layers.current[key] = null; }
+        if (pos) layers.current[key] = L.marker(pos, { icon, zIndexOffset: z }).addTo(m);
+    };
+    useEffect(() => {
+        if (map.current || !ref.current) return;
+        map.current = L.map(ref.current, { zoomControl: false }).setView([22.57, 88.36], 14);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map.current);
+        map.current.on('click', (e) => clickRef.current && clickRef.current(e.latlng.lat, e.latlng.lng));
+    }, []);
+    useEffect(() => { if (me && map.current && !layers.current.centered) { map.current.setView(me, 15); layers.current.centered = true; } put('me', me, dot('#2563EB', 14)); }, [me]);
+    useEffect(() => {
+        put('pick', pickup && [pickup.lat, pickup.lon], dot('#16A34A'));
+        put('drop', drop && [drop.lat, drop.lon], dot('#DC2626'));
+        if (layers.current.route) { map.current.removeLayer(layers.current.route); layers.current.route = null; }
+        const pts = [];
+        if (pickup) pts.push([pickup.lat, pickup.lon]);
+        if (drop) pts.push([drop.lat, drop.lon]);
+        if (routeGeometry && routeGeometry.length) {
+            layers.current.route = L.polyline(routeGeometry.map((c) => [c[1], c[0]]), { color: '#FF671F', weight: 5 }).addTo(map.current);
+        }
+        if (pts.length === 2) map.current.fitBounds(pts, { padding: [60, 60], maxZoom: 16 });
+        else if (pts.length === 1) map.current.setView(pts[0], 15);
+    }, [pickup, drop, routeGeometry]);
+    useEffect(() => { put('drv', driverLoc && [driverLoc.lat, driverLoc.lon], L.divIcon({ className: '', html: '<div style="font-size:28px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.5))">🚚</div>', iconSize: [30, 30], iconAnchor: [15, 15] }), 1000); }, [driverLoc]);
+    return <div ref={ref} className="absolute inset-0 z-0" />;
+};
+
+/* ======================= मुख्य ऐप ======================= */
+const App = () => {
+    const [history, setHistory] = useState(['SPLASH']);
+    const currentScreen = history[history.length - 1];
+    const goToScreen = (s) => setHistory((p) => [...p, s]);
+    const goBack = () => setHistory((p) => (p.length > 1 ? p.slice(0, -1) : p));
+    const resetToScreen = (s) => setHistory([s]);
+
+    // पहचान
+    const [role, setRole] = useState(null);          // 'USER' या 'DRIVER'
+    const [authMode, setAuthMode] = useState('SIGNUP');
+    const [loginStep, setLoginStep] = useState(1);
+    const [otp, setOtp] = useState('');
+    const [name, setName] = useState('');
+    const [phone, setPhone] = useState('');
+    const [serverRates, setServerRates] = useState([]);
+    const rates = BASE_VEHICLES.map((v) => ({ ...v, ...(serverRates.find((s) => s.vehicle === v.vehicle) || {}) }));
+    const [vehicleId, setVehicleId] = useState(null);
+    const [vehicleNo, setVehicleNo] = useState('');
+    const [profile, setProfile] = useState(null);
+    const [uid, setUid] = useState(null);
+    const [wallet, setWallet] = useState(0);
+    const [earned, setEarned] = useState(0);
+
+    // बुकिंग
+    const [pickupLoc, setPickupLoc] = useState(null);
+    const [dropLoc, setDropLoc] = useState(null);
+    const [routeGeometry, setRouteGeometry] = useState(null);
+    const [selectingMapFor, setSelectingMapFor] = useState(null);
+    const [weightKg, setWeightKg] = useState('');
+    const [quote, setQuote] = useState(null);
+    const [quoteErr, setQuoteErr] = useState('');
+    const [payMethod, setPayMethod] = useState('CASH');
+    const [booking, setBooking] = useState(null);
+    const [tripOtp, setTripOtp] = useState(null);
+    const [other, setOther] = useState(null);
+    const [driverLoc, setDriverLoc] = useState(null);
+    const [seenAt, setSeenAt] = useState(null);
+    const [offers, setOffers] = useState([]);
+    const [online, setOnline] = useState(false);
+    const [codeIn, setCodeIn] = useState('');
+    const [rating, setRating] = useState(0);
+    const [history2, setHistory2] = useState([]);
+    const [pos, setPos] = useState(null);
+
+    const posRef = useRef(null);
+    const onlineRef = useRef(false);
+    const lastPing = useRef(0);
+    const channel = useRef(null);
+    const busy = useRef(false);
+    const again = useRef(false);
+    const me = useRef(null);
+    onlineRef.current = online;
+
+    const isDriver = role === 'DRIVER';
+    const rate = rates.find((r) => r.vehicle === vehicleId);
+    const tooHeavy = !!rate && Number(weightKg) > rate.max_kg;
+    const vehicleRegex = /^[A-Z]{2}[0-9]{2}[A-Z]{1,2}[0-9]{4}$/;
+
+    /* ---------- लोकेशन ---------- */
+    const ping = async (force) => {
+        if (!me.current || me.current.role !== 'driver' || !posRef.current) return;
+        if (!force && Date.now() - lastPing.current < 4000) return;
+        lastPing.current = Date.now();
+        try { await rpc('ping', { la: posRef.current[0], ln: posRef.current[1], on_duty: onlineRef.current }); } catch (e) { console.error(e); }
+    };
+    useEffect(() => {
+        const w = navigator.geolocation.watchPosition((p) => {
+            posRef.current = [p.coords.latitude, p.coords.longitude];
+            setPos(posRef.current);
+            ping();
+        }, () => {}, { enableHighAccuracy: true, maximumAge: 2000 });
+        const hb = setInterval(() => ping(), 30000);
+        const vis = () => { if (!document.hidden) { ping(true); refresh(); } };
+        document.addEventListener('visibilitychange', vis);
+        return () => { navigator.geolocation.clearWatch(w); clearInterval(hb); document.removeEventListener('visibilitychange', vis); };
+    }, []);
+
+    /* ---------- सर्वर से ताज़ा स्थिति (Realtime हर बदलाव पर बुलाता है) ---------- */
+    const refresh = async () => {
+        if (!me.current) return;
+        if (busy.current) { again.current = true; return; }
+        busy.current = true;
+        try {
+            const p = me.current;
+            const drv = p.role === 'driver';
+            let q = sb.from('bookings').select().eq(drv ? 'driver' : 'customer', p.id);
+            if (drv) q = q.in('status', ACTIVE);
+            const b = (await must(q.order('created_at', { ascending: false }).limit(1)))[0] || null;
+            const finished = b && b.status === 'DELIVERED' && store.get('done') === b.id;
+            const live = b && b.status !== 'CANCELLED' && !finished ? b : null;
+            setBooking(live);
+            if (live) {
+                setPickupLoc({ name: live.pickup.name, lat: live.pickup.lat, lon: live.pickup.lng });
+                setDropLoc({ name: live.dropoff.name, lat: live.dropoff.lat, lon: live.dropoff.lng });
+                setOther(ACTIVE.includes(live.status) ? (await rpc('party', { i: live.id }))[0] || null : null);
+                if (!drv) setTripOtp(await must(sb.from('trip_otps').select().eq('booking_id', live.id).maybeSingle()));
+                if (!drv && ACTIVE.includes(live.status)) {
+                    const l = await must(sb.from('locations').select().eq('booking_id', live.id).maybeSingle());
+                    setDriverLoc(l ? { lat: l.lat, lon: l.lng } : null); setSeenAt(l ? l.at : null);
+                } else if (drv && posRef.current) setDriverLoc({ lat: posRef.current[0], lon: posRef.current[1] });
+                else setDriverLoc(null);
+            } else { setOther(null); setTripOtp(null); setDriverLoc(null); }
+            if (drv) {
+                const prof = await must(sb.from('profiles').select().eq('id', p.id).single());
+                me.current = prof; setProfile(prof);
+                setOffers(live || !prof.approved ? [] : await must(sb.from('offers').select().eq('open', true)));
+                const led = await must(sb.from('ledger').select('amount').eq('account', 'driver_payable'));
+                setEarned(led.reduce((s, r) => s - Number(r.amount), 0));
+            } else {
+                setWallet(Number(await payments.balance()));
+            }
+            // स्क्रीन अपने-आप सही जगह
+            setHistory((h) => {
+                const cur = h[h.length - 1];
+                const early = ['SPLASH', 'ROLE_SELECTION', 'USER_AUTH', 'DRIVER_AUTH'];
+                if (early.includes(cur)) return h;
+                if (drv) {
+                    if (!live) return ['DRIVER_DASHBOARD', 'DRIVER_PROFILE', 'DRIVER_VERIFICATION', 'DRIVER_WELCOME', 'DRIVER_THANK_YOU', 'DRIVER_DELIVERY_SUMMARY'].includes(cur) ? h : ['DRIVER_DASHBOARD'];
+                    const want = { ASSIGNED: 'DRIVER_NAVIGATION', ARRIVED: 'DRIVER_OTP_VERIFICATION', IN_TRANSIT: 'DRIVER_DELIVERY_IN_PROGRESS' }[live.status];
+                    return want && cur !== want ? [...h, want] : h;
+                }
+                if (!live) return ['USER_HOME', 'USER_PROFILE', 'USER_THANK_YOU', 'USER_PAYMENT'].includes(cur) ? h : ['USER_HOME'];
+                const want = { REQUESTED: 'USER_SEARCHING', ASSIGNED: 'USER_DRIVER_ASSIGNED', ARRIVED: 'USER_DELIVERY_START', IN_TRANSIT: 'USER_DELIVERY_IN_PROGRESS', DELIVERED: 'USER_DELIVERY_SUMMARY' }[live.status];
+                return want && cur !== want && !(live.status === 'DELIVERED' && ['USER_PAYMENT', 'USER_THANK_YOU'].includes(cur)) ? [...h, want] : h;
+            });
+        } catch (e) { console.error(e); }
+        busy.current = false;
+        if (again.current) { again.current = false; refresh(); }
+    };
+
+    const subscribe = () => {
+        if (channel.current) sb.removeChannel(channel.current);
+        const ch = sb.channel('live');
+        ['bookings', 'offers', 'locations'].forEach((t) => ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => refresh()));
+        ch.subscribe((s) => { if (s === 'SUBSCRIBED') refresh(); });
+        channel.current = ch;
+    };
+
+    const enter = async (prof) => {
+        me.current = prof; setProfile(prof); setUid(prof.id);
+        setRole(prof.role === 'driver' ? 'DRIVER' : 'USER');
+        setName(prof.name); setOnline(!!prof.online); setVehicleId(prof.role === 'driver' ? (prof.vehicle || null) : null);
+        try { setServerRates(await must(sb.from('rates').select())); } catch (e) { console.error('rates', e); } // लॉगिन के बाद ही पढ़ने की अनुमति है
+        subscribe();
+        resetToScreen(prof.role === 'driver' ? 'DRIVER_DASHBOARD' : 'USER_HOME');
+        setTimeout(refresh, 50);
+    };
+
+    /* ---------- शुरुआत ---------- */
+    useEffect(() => {
+        (async () => {
+            try { setServerRates(await must(sb.from('rates').select())); } catch (e) { console.error('rates', e); }
+            const t0 = Date.now();
+            let prof = null;
+            try {
+                const { data: { session } } = await sb.auth.getSession();
+                if (session) { setUid(session.user.id); prof = await must(sb.from('profiles').select().eq('id', session.user.id).maybeSingle()); }
+            } catch (e) {}
+            setTimeout(() => { if (prof) enter(prof); else resetToScreen('ROLE_SELECTION'); }, Math.max(0, 2200 - (Date.now() - t0)));
+        })();
+    }, []);
+
+    /* ---------- लॉगिन / साइनअप ---------- */
+    const sendOtp = async () => { await auth.send(phone91(phone)); setOtp(''); setLoginStep(2); };
+    const verifyOtp = async () => {
+        const want = isDriver ? 'driver' : 'customer';
+        const { user } = await auth.verify(phone91(phone), otp.replace(/\s/g, ''));
+        setUid(user.id);
+        let prof = await must(sb.from('profiles').select().eq('id', user.id).maybeSingle());
+        if (!prof) {
+            await rpc('register', { n: name.trim() || (isDriver ? 'ड्राइवर' : 'ग्राहक'), r: want, v: vehicleId });
+            prof = await must(sb.from('profiles').select().eq('id', user.id).single());
+        }
+        if (prof.role !== want) { await sb.auth.signOut(); throw new Error('यह नंबर दूसरी भूमिका (' + (prof.role === 'driver' ? 'ड्राइवर' : 'ग्राहक') + ') में दर्ज है'); }
+        setOtp('');
+        if (isDriver && !prof.approved) { me.current = prof; setProfile(prof); subscribe(); resetToScreen('DRIVER_VERIFICATION'); }
+        else await enter(prof);
+    };
+    const logout = async () => {
+        if (me.current && me.current.role === 'driver') { onlineRef.current = false; await ping(true); }
+        if (channel.current) sb.removeChannel(channel.current);
+        await sb.auth.signOut();
+        store.wipe();
+        me.current = null; setProfile(null); setUid(null); setBooking(null); setRole(null); setPhone(''); setName(''); setOtp(''); setLoginStep(1);
+        setPickupLoc(null); setDropLoc(null); setRouteGeometry(null); setQuote(null); setOnline(false);
+        resetToScreen('ROLE_SELECTION');
+    };
+
+    /* ---------- किराया (दूरी और दाम सर्वर तय करता है) ---------- */
+    useEffect(() => {
+        setQuote(null); setQuoteErr(''); setRouteGeometry(null);
+        if (isDriver || !vehicleId || !pickupLoc || !dropLoc || booking) return;
+        if (!(Number(weightKg) > 0) || tooHeavy) return;
+        let dead = false;
+        const t = setTimeout(async () => {
+            try {
+                const { data, error } = await sb.functions.invoke('quote', { body: { vehicle: vehicleId, weight: Number(weightKg), pickup: { lat: pickupLoc.lat, lng: pickupLoc.lon, name: pickupLoc.name }, dropoff: { lat: dropLoc.lat, lng: dropLoc.lon, name: dropLoc.name } } });
+                if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch (e) {} throw new Error(m); }
+                if (dead) return;
+                setQuote(data);
+                // नक्शे पर रास्ता सिर्फ़ दिखाने के लिए
+                try {
+                    const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${pickupLoc.lon},${pickupLoc.lat};${dropLoc.lon},${dropLoc.lat}?overview=full&geometries=geojson`);
+                    const j = await r.json(); if (!dead && j.routes && j.routes[0]) setRouteGeometry(j.routes[0].geometry.coordinates);
+                } catch (e) {}
+            } catch (e) { if (!dead) setQuoteErr(errText(e)); }
+        }, 400);
+        return () => { dead = true; clearTimeout(t); };
+    }, [pickupLoc, dropLoc, vehicleId, weightKg, isDriver, booking]);
+
+    const placeBooking = async () => {
+        await rpc('book', { q: quote.id, method: payMethod });
+        store.wipe(); await refresh();
+    };
+    const cancelTrip = async () => { await rpc('cancel', { i: booking.id }); setPickupLoc(null); setDropLoc(null); await refresh(); };
+    const advanceTrip = async () => {
+        const ok = await rpc('advance', { i: booking.id, code: codeIn.replace(/\s/g, '') || null });
+        if (!ok) alert('OTP गलत है (अधिकतम 5 कोशिश)');
+        const wasLast = ok && booking.status === 'IN_TRANSIT';
+        setCodeIn('');
+        if (wasLast) { store.set('done', booking.id); setBooking(null); resetToScreen('DRIVER_DELIVERY_SUMMARY'); }
+        await refresh();
+    };
+    const acceptOffer = async (id) => {
+        if (!(await rpc('accept', { i: id }))) alert('यह बुकिंग अब उपलब्ध नहीं है');
+        await ping(true); await refresh();
+    };
+    const toggleOnline = async () => {
+        if (!posRef.current) throw new Error('पहले लोकेशन की अनुमति दें');
+        onlineRef.current = !online; setOnline(!online); await ping(true); await refresh();
+    };
+    const finishTrip = (screen) => { store.set('done', booking.id); setPickupLoc(null); setDropLoc(null); setWeightKg(''); setQuote(null); setRating(0); setBooking(null); resetToScreen(screen); };
+    const reverse = async (lat, lon) => {
+        try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=18`); const j = await r.json(); return (j.display_name || 'चुनी हुई जगह'); } catch (e) { return 'चुनी हुई जगह'; }
+    };
+    const useMyLocation = async () => {
+        if (!posRef.current) throw new Error('लोकेशन अभी नहीं मिली, अनुमति जाँचें');
+        const [lat, lon] = posRef.current; setPickupLoc({ name: await reverse(lat, lon), lat, lon });
+    };
+    const onMapClick = async (lat, lon) => {
+        if (!selectingMapFor) return;
+        const spot = { name: await reverse(lat, lon), lat, lon };
+        selectingMapFor === 'pickup' ? setPickupLoc(spot) : setDropLoc(spot);
+        setSelectingMapFor(null);
+    };
+    const sos = () => {
+        const send = (w) => { const text = 'भार Sarathi SOS: मुझे मदद चाहिए। ' + w; navigator.share ? navigator.share({ text }).catch(() => {}) : (window.location.href = 'tel:112'); };
+        navigator.geolocation.getCurrentPosition((p) => send(`https://maps.google.com/?q=${p.coords.latitude},${p.coords.longitude}`), () => send('लोकेशन नहीं मिली'), { timeout: 8000 });
+    };
+    useEffect(() => { if (isDriver && booking) navigator.wakeLock?.request('screen').catch(() => {}); }, [isDriver, booking && booking.status]);
+    useEffect(() => { if (currentScreen === 'USER_PROFILE' || currentScreen === 'DRIVER_PROFILE') { (async () => { try { setHistory2(await must(sb.from('bookings').select().order('created_at', { ascending: false }).limit(10))); } catch (e) {} })(); } }, [currentScreen]);
+
+    const noBack = ['SPLASH', 'ROLE_SELECTION', 'USER_HOME', 'DRIVER_DASHBOARD', 'USER_THANK_YOU', 'DRIVER_THANK_YOU', 'USER_SEARCHING', 'USER_DRIVER_ASSIGNED', 'USER_DELIVERY_START', 'USER_DELIVERY_IN_PROGRESS', 'USER_DELIVERY_SUMMARY', 'DRIVER_NAVIGATION', 'DRIVER_OTP_VERIFICATION', 'DRIVER_DELIVERY_IN_PROGRESS', 'DRIVER_VERIFICATION'];
+    const showBack = !noBack.includes(currentScreen) && history.length > 1;
+    const seenText = seenAt ? `लोकेशन ${Math.max(0, Math.round((Date.now() - new Date(seenAt)) / 1000))} सेकंड पहले की` : '';
+    const sosButton = (
+        <div className="absolute top-4 right-4 z-[100] pointer-events-auto">
+            <button onClick={sos} className="bg-red-600 text-white font-bold px-4 py-2 rounded-full shadow-lg">SOS</button>
+        </div>
+    );
+    const vehiclePicker = (
+        <div className="grid grid-cols-2 gap-2">
+            {rates.map((r) => (
+                <div key={r.vehicle} onClick={() => setVehicleId(r.vehicle)} className={`p-3 rounded-xl border-2 cursor-pointer flex items-center space-x-3 ${vehicleId === r.vehicle ? 'border-orange-400 bg-orange-50' : 'border-gray-200 bg-white'}`}>
+                    <div className="text-3xl">{VEHICLE_ICON[r.vehicle]}</div>
+                    <div className="min-w-0">
+                        <p className="text-sm font-bold leading-tight">{r.label}</p>
+                        <p className="text-[11px] text-gray-500">{r.max_kg} kg तक</p>
+                        <p className="text-[11px] text-orange-600 font-semibold">{r.base != null ? `₹${r.base} + ₹${r.per_km}/km` : 'दाम सर्वर से'}</p>
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+
+    /* ======================= स्क्रीनें ======================= */
+    const authScreen = (who) => {
+        const d = who === 'DRIVER';
+        const valid = phone.length === 10 && (authMode === 'LOGIN' || name.trim().length >= 2) && (!d || authMode === 'LOGIN' || !!vehicleId);
+        return (
+            <ScreenWrapper>
+                <div className="p-6 flex-1 flex flex-col bg-white pointer-events-auto pt-16 overflow-y-auto">
+                    <div className="w-32 mb-6 mt-2"><AppLogo /></div>
+                    <h2 className="text-2xl font-bold mb-2">{authMode === 'LOGIN' ? 'वापसी पर स्वागत है' : (d ? 'ड्राइवर खाता बनाएँ' : 'खाता बनाएँ')}</h2>
+                    {loginStep === 1 ? (
+                        <div className="space-y-4 flex-1 mt-4">
+                            {authMode === 'SIGNUP' && (
+                                <div><label className="block text-sm font-medium text-gray-700 mb-1">आपका नाम</label>
+                                    <input type="text" value={name} onChange={(e) => setName(e.target.value)} className="w-full p-3 border rounded-lg focus:outline-none focus:border-orange-400" placeholder="पूरा नाम" /></div>
+                            )}
+                            <div><label className="block text-sm font-medium text-gray-700 mb-1">मोबाइल नंबर</label>
+                                <div className="flex"><span className="p-3 bg-gray-100 border border-r-0 rounded-l-lg">+91</span>
+                                    <input type="tel" maxLength="10" value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))} className="w-full p-3 border rounded-r-lg focus:outline-none focus:border-orange-400" placeholder="10 अंकों का नंबर" /></div></div>
+                            {d && authMode === 'SIGNUP' && (<>
+                                <div><label className="block text-sm font-medium text-gray-700 mb-2">आपकी गाड़ी</label>{vehiclePicker}</div>
+                                <div><label className="block text-sm font-medium text-gray-700 mb-1">गाड़ी का नंबर (वैकल्पिक)</label>
+                                    <input type="text" maxLength="10" value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} className="w-full p-3 border rounded-lg focus:outline-none focus:border-orange-400" placeholder="WB01AB1234" /></div>
+                            </>)}
+                            <Button onClick={sendOtp} disabled={!valid}>OTP भेजें</Button>
+                            <p className="text-center text-sm text-gray-600 pt-2">
+                                {authMode === 'LOGIN' ? 'नया खाता?' : 'पहले से खाता है?'} <span className="text-orange-600 font-bold cursor-pointer" onClick={() => setAuthMode(authMode === 'LOGIN' ? 'SIGNUP' : 'LOGIN')}>{authMode === 'LOGIN' ? 'साइन अप' : 'लॉगिन'}</span>
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="space-y-6 flex-1 mt-4">
+                            <p className="text-gray-500">+91 {phone} पर भेजा 6 अंकों का OTP डालें। <span className="text-xs">(अभी टेस्ट मोड है)</span></p>
+                            <OtpInput length={6} value={otp} onChange={setOtp} />
+                            <Button onClick={verifyOtp} disabled={otp.replace(/\s/g, '').length < 6}>वेरिफ़ाई करें</Button>
+                            <p className="text-center text-sm text-orange-600 font-bold cursor-pointer" onClick={() => { setLoginStep(1); setOtp(''); }}>नंबर बदलें</p>
+                        </div>
+                    )}
+                </div>
+            </ScreenWrapper>
+        );
+    };
+
+    const historyList = (
+        <div className="mt-4">
+            <h3 className="font-bold text-gray-800 mb-2">पिछली ट्रिप</h3>
+            {history2.length === 0 && <p className="text-sm text-gray-500">अभी कोई ट्रिप नहीं।</p>}
+            {history2.map((b) => (
+                <div key={b.id} className="p-3 mb-2 bg-gray-50 border border-gray-200 rounded-lg text-sm">
+                    <div className="flex justify-between font-bold"><span>₹{b.fare}</span><span className={b.status === 'DELIVERED' ? 'text-green-600' : 'text-gray-500'}>{STATUS_TEXT[b.status]}</span></div>
+                    <p className="text-xs text-gray-500 truncate">{b.pickup.name} → {b.dropoff.name}</p>
+                    <p className="text-[11px] text-gray-400">{new Date(b.created_at).toLocaleString('hi-IN')}</p>
+                </div>
+            ))}
+        </div>
+    );
+
+    const tripCard = (extra) => booking && (
+        <div className="bg-white p-4 rounded-2xl shadow-lg border border-gray-100 pointer-events-auto">
+            <div className="flex justify-between items-center mb-2">
+                <p className="font-bold text-lg">{STATUS_TEXT[booking.status]}</p>
+                <span className="text-xl">{VEHICLE_ICON[booking.vehicle]}</span>
+            </div>
+            <p className="text-sm text-gray-600">₹{booking.fare} · {booking.km} km · {booking.weight} kg · {booking.pay === 'WALLET' ? 'वॉलेट' : 'कैश'}</p>
+            <p className="text-xs text-gray-400 truncate mb-2">{booking.pickup.name} → {booking.dropoff.name}</p>
+            {other && (
+                <div className="flex justify-between items-center py-2 border-t border-gray-100">
+                    <div className="flex items-center space-x-3"><div className="w-10 h-10 bg-gray-100 rounded-full flex items-center justify-center"><UserIcon /></div><p className="font-bold">{other.name}</p></div>
+                    <a href={`tel:+${other.phone}`} className="w-10 h-10 bg-green-100 text-green-600 rounded-full flex items-center justify-center"><PhoneIcon /></a>
+                </div>
+            )}
+            {extra}
+        </div>
+    );
+
+    return (
+        <div className="max-w-md mx-auto w-full h-screen relative overflow-hidden shadow-2xl sm:border-x sm:border-gray-300 bg-gray-100">
+            <LeafletMap pickup={pickupLoc} drop={dropLoc} routeGeometry={routeGeometry} onMapClick={onMapClick} driverLoc={driverLoc} me={pos} />
+
+            {showBack && (
+                <div className="absolute top-4 left-4 z-[100] pointer-events-auto">
+                    <button onClick={goBack} className="w-10 h-10 bg-white/90 shadow-md rounded-full flex items-center justify-center text-gray-700 border border-gray-200"><ChevronLeftIcon /></button>
+                </div>
+            )}
+            {booking && ACTIVE.includes(booking.status) && sosButton}
+
+            {currentScreen === 'SPLASH' && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center bg-white pointer-events-auto">
+                        <AppLogo className="w-72 h-auto logo-anim mb-4" />
+                        <p className="text-gray-500 font-medium logo-anim" style={{ animationDelay: '0.2s', opacity: 0 }}>सीधा, भरोसेमंद और तेज़</p>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'ROLE_SELECTION' && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col p-6 bg-white pointer-events-auto">
+                        <div className="flex-1 flex flex-col items-center justify-center">
+                            <AppLogo className="w-64 h-auto mb-6 logo-anim" />
+                            <h2 className="text-xl font-bold mb-8 text-center text-gray-800">आप कौन हैं?</h2>
+                            <div className="w-full space-y-4">
+                                <Button onClick={() => { setRole('USER'); setAuthMode('SIGNUP'); setLoginStep(1); goToScreen('USER_AUTH'); }}>सामान भेजना है (ग्राहक)</Button>
+                                <Button onClick={() => { setRole('DRIVER'); setAuthMode('SIGNUP'); setLoginStep(1); goToScreen('DRIVER_AUTH'); }} variant="secondary">गाड़ी चलाता हूँ (ड्राइवर)</Button>
+                            </div>
+                        </div>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_AUTH' && authScreen('USER')}
+            {currentScreen === 'DRIVER_AUTH' && authScreen('DRIVER')}
+
+            {/* ---------------- ग्राहक ---------------- */}
+            {currentScreen === 'USER_HOME' && (
+                <ScreenWrapper transparent>
+                    <div className="p-3 pointer-events-auto">
+                        <div className="bg-white rounded-2xl shadow-lg p-3">
+                            <div className="flex items-center justify-between mb-2">
+                                <div className="w-28"><AppLogo /></div>
+                                <div onClick={() => goToScreen('USER_PROFILE')} className="w-9 h-9 bg-gray-100 rounded-full flex items-center justify-center cursor-pointer"><UserIcon /></div>
+                            </div>
+                            <div className="flex items-center space-x-2 mb-2">
+                                <div className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 flex items-center space-x-2">
+                                    <span className="w-3 h-3 rounded-full bg-green-600 flex-shrink-0"></span>
+                                    <AddressSearch placeholder="पिकअप कहाँ से?" value={pickupLoc} onSelect={setPickupLoc} />
+                                </div>
+                                <button onClick={() => { useMyLocation().catch((e) => alert(errText(e))); }} className="w-10 h-10 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center" title="मेरी जगह"><MapIcon /></button>
+                                <button onClick={() => setSelectingMapFor(selectingMapFor === 'pickup' ? null : 'pickup')} className={`w-10 h-10 rounded-xl flex items-center justify-center text-xs font-bold ${selectingMapFor === 'pickup' ? 'bg-orange-500 text-white' : 'bg-orange-50 text-orange-600'}`} title="नक्शे से चुनें">📍</button>
+                            </div>
+                            <div className="flex items-center space-x-2">
+                                <div className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 flex items-center space-x-2">
+                                    <span className="w-3 h-3 rounded-full bg-red-600 flex-shrink-0"></span>
+                                    <AddressSearch placeholder="ड्रॉप कहाँ?" value={dropLoc} onSelect={setDropLoc} />
+                                </div>
+                                <button onClick={() => setSelectingMapFor(selectingMapFor === 'drop' ? null : 'drop')} className={`w-10 h-10 rounded-xl flex items-center justify-center text-xs font-bold ${selectingMapFor === 'drop' ? 'bg-orange-500 text-white' : 'bg-orange-50 text-orange-600'}`} title="नक्शे से चुनें">📍</button>
+                            </div>
+                            {selectingMapFor && <p className="text-xs text-orange-600 mt-2">नक्शे पर {selectingMapFor === 'drop' ? 'ड्रॉप' : 'पिकअप'} की जगह दबाएँ</p>}
+                        </div>
+                    </div>
+                    <div className="mt-auto bg-white rounded-t-3xl shadow-[0_-8px_30px_rgba(0,0,0,0.15)] p-4 pointer-events-auto max-h-[62%] overflow-y-auto">
+                        <p className="text-sm font-bold text-gray-700 mb-2">गाड़ी चुनें</p>
+                        {vehiclePicker}
+                        <input type="number" inputMode="numeric" value={weightKg} onChange={(e) => setWeightKg(e.target.value)} placeholder="सामान का वज़न (kg)" className="w-full p-3 mt-3 border border-gray-300 rounded-lg focus:outline-none focus:border-orange-400" />
+                        {tooHeavy && <p className="text-sm text-red-600 mt-1">यह वज़न {rate.label} के लिए ज़्यादा है ({rate.max_kg} kg तक)। बड़ी गाड़ी चुनें।</p>}
+                        {quoteErr && <p className="text-sm text-red-600 mt-1">{quoteErr}</p>}
+                        <div className="flex items-center justify-between mt-3 mb-2">
+                            <div><p className="text-xs text-gray-500">किराया (सर्वर से, लोडिंग और GST सहित)</p>
+                                <p className="text-2xl font-black">{quote ? '₹' + quote.fare : '—'}</p></div>
+                            <span className="text-sm text-gray-500 text-right">{quote ? `${quote.km} km · ${quote.mins} मिनट` : !vehicleId ? 'पहले गाड़ी चुनें' : !pickupLoc || !dropLoc ? 'पिकअप और ड्रॉप भरें' : 'वज़न भरें'}</span>
+                        </div>
+                        <div className="flex space-x-2 mb-3">
+                            <button onClick={() => setPayMethod('CASH')} className={`flex-1 py-2 rounded-lg border-2 font-bold text-sm ${payMethod === 'CASH' ? 'border-orange-400 bg-orange-50' : 'border-gray-200'}`}>कैश</button>
+                            <button onClick={() => setPayMethod('WALLET')} className={`flex-1 py-2 rounded-lg border-2 font-bold text-sm ${payMethod === 'WALLET' ? 'border-orange-400 bg-orange-50' : 'border-gray-200'}`}>टेस्ट वॉलेट ₹{wallet}</button>
+                        </div>
+                        <Button onClick={placeBooking} disabled={!quote || (payMethod === 'WALLET' && wallet < quote.fare)}>
+                            {quote ? (payMethod === 'WALLET' && wallet < quote.fare ? 'वॉलेट में पैसे कम हैं' : 'बुकिंग पक्की करें') : 'किराया आने तक रुकें'}
+                        </Button>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_PROFILE' && (
+                <ScreenWrapper>
+                    <div className="p-6 flex-1 overflow-y-auto bg-white pt-16 pointer-events-auto">
+                        <h2 className="text-2xl font-bold mb-4">मेरी प्रोफ़ाइल</h2>
+                        <div className="p-4 bg-gray-50 rounded-xl border border-gray-200 mb-3">
+                            <p className="font-bold text-lg">{profile && profile.name}</p>
+                            <p className="text-gray-500">{profile && profile.phone}</p>
+                        </div>
+                        <div className="p-4 bg-orange-50 rounded-xl border border-orange-200 mb-3">
+                            <p className="text-sm text-gray-600">टेस्ट वॉलेट</p>
+                            <p className="text-2xl font-black mb-2">₹{wallet}</p>
+                            <Button variant="outline" onClick={async () => { await payments.topup(1000); setWallet(Number(await payments.balance())); }}>₹1000 जोड़ें (टेस्ट)</Button>
+                        </div>
+                        {historyList}
+                        <div className="mt-4"><Button variant="danger" onClick={logout}>लॉग आउट</Button></div>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_SEARCHING' && (
+                <ScreenWrapper transparent>
+                    <div className="mt-auto p-4 pointer-events-auto">
+                        {tripCard(
+                            <div className="text-center py-4">
+                                <div className="w-14 h-14 border-4 border-orange-200 border-t-orange-500 rounded-full animate-spin mx-auto mb-3"></div>
+                                <h2 className="font-bold">आस-पास के ड्राइवर खोज रहे हैं…</h2>
+                                <p className="text-xs text-gray-500 mb-3">10 km के अंदर ऑनलाइन ड्राइवर को आपकी बुकिंग दिखती है।</p>
+                                <Button variant="danger" onClick={cancelTrip}>बुकिंग रद्द करें</Button>
+                            </div>
+                        )}
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_DRIVER_ASSIGNED' && (
+                <ScreenWrapper transparent>
+                    <div className="mt-auto p-4 pointer-events-auto">
+                        {tripCard(<>
+                            <p className="text-xs text-gray-500 mt-1">{seenText}</p>
+                            {tripOtp && <div className="mt-2 bg-yellow-50 border border-orange-200 rounded-xl p-3 text-center"><p className="text-xs text-gray-600">ट्रिप शुरू करने का OTP (ड्राइवर को बताएँ)</p><p className="text-3xl font-black tracking-widest">{tripOtp.start_otp}</p></div>}
+                            <div className="mt-3"><Button variant="danger" onClick={cancelTrip}>बुकिंग रद्द करें</Button></div>
+                        </>)}
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_DELIVERY_START' && (
+                <ScreenWrapper transparent>
+                    <div className="mt-auto p-4 pointer-events-auto">
+                        {tripCard(<>
+                            <h3 className="font-bold mt-2">ड्राइवर पहुँच गया है</h3>
+                            <p className="text-sm text-gray-600 mb-2">सामान लोड करवाएँ और यह OTP ड्राइवर को बताएँ।</p>
+                            {tripOtp && <div className="bg-yellow-50 border border-orange-200 rounded-xl p-3 text-center"><p className="text-3xl font-black tracking-widest">{tripOtp.start_otp}</p></div>}
+                            <div className="mt-3"><Button variant="danger" onClick={cancelTrip}>बुकिंग रद्द करें</Button></div>
+                        </>)}
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_DELIVERY_IN_PROGRESS' && (
+                <ScreenWrapper transparent>
+                    <div className="mt-auto p-4 pointer-events-auto">
+                        {tripCard(<>
+                            <p className="text-xs text-gray-500 mt-1">{seenText}</p>
+                            {tripOtp && <div className="mt-2 bg-green-50 border border-green-200 rounded-xl p-3 text-center"><p className="text-xs text-gray-600">डिलीवरी OTP (सामान पाने वाले को ही बताएँ)</p><p className="text-3xl font-black tracking-widest">{tripOtp.drop_otp}</p></div>}
+                        </>)}
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_DELIVERY_SUMMARY' && booking && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white pointer-events-auto">
+                        <CheckCircle />
+                        <h2 className="text-2xl font-bold mt-4 mb-1">डिलीवरी पूरी हुई</h2>
+                        <p className="text-gray-500 mb-6 text-center truncate w-full">{booking.pickup.name} → {booking.dropoff.name}</p>
+                        <div className="w-full bg-gray-50 rounded-xl p-4 mb-6 border">
+                            <div className="flex justify-between"><span>दूरी</span><b>{booking.km} km</b></div>
+                            <div className="flex justify-between"><span>कुल किराया</span><b>₹{booking.fare}</b></div>
+                            <div className="flex justify-between"><span>भुगतान</span><b>{booking.pay === 'WALLET' ? 'टेस्ट वॉलेट (हो गया)' : 'कैश, ड्राइवर को दें'}</b></div>
+                        </div>
+                        <Button onClick={() => goToScreen('USER_PAYMENT')}>आगे बढ़ें</Button>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_PAYMENT' && booking && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white pointer-events-auto">
+                        {booking.pay === 'WALLET' ? <CheckCircle /> : <ClockIcon />}
+                        <h2 className="text-2xl font-bold mt-4 mb-2">{booking.pay === 'WALLET' ? 'वॉलेट से भुगतान हो गया' : `₹${booking.fare} कैश दें`}</h2>
+                        <p className="text-gray-500 mb-8 text-center">{booking.pay === 'WALLET' ? 'रकम आपके टेस्ट वॉलेट से कट गई है।' : 'कृपया ड्राइवर को सीधे कैश दें।'}</p>
+                        <Button onClick={() => goToScreen('USER_THANK_YOU')}>ठीक है</Button>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'USER_THANK_YOU' && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white pointer-events-auto">
+                        <AppLogo className="w-64 mb-6" />
+                        <h2 className="text-xl font-bold mb-4">ड्राइवर को रेटिंग दें</h2>
+                        <div className="flex space-x-2 mb-8">{[1, 2, 3, 4, 5].map((s) => <div key={s} onClick={() => setRating(s)} className="cursor-pointer"><StarIcon filled={s <= rating} /></div>)}</div>
+                        <p className="text-gray-500 mb-8 font-medium">भार Sarathi पर भरोसे के लिए धन्यवाद।</p>
+                        <Button onClick={() => finishTrip('USER_HOME')}>नई बुकिंग</Button>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {/* ---------------- ड्राइवर ---------------- */}
+            {currentScreen === 'DRIVER_VERIFICATION' && (
+                <ScreenWrapper>
+                    <div className="p-6 flex-1 overflow-y-auto bg-white pt-16 pointer-events-auto">
+                        <h2 className="text-2xl font-bold mb-1">दस्तावेज़ अपलोड करें</h2>
+                        <p className="text-sm text-gray-500 mb-4">फ़ोटो सुरक्षित प्राइवेट स्टोरेज में जाती हैं। जाँच के बाद एडमिन आपको मंज़ूरी देगा।</p>
+                        {uid && (<>
+                            <DocUpload label="आपकी फ़ोटो" required path="photo" uid={uid} />
+                            <DocUpload label="ड्राइविंग लाइसेंस" required path="licence" uid={uid} />
+                            <DocUpload label="गाड़ी का RC" required path="rc" uid={uid} />
+                            <DocUpload label="गाड़ी की फ़ोटो" path="vehicle" uid={uid} />
+                            <DocUpload label="नंबर प्लेट" path="plate" uid={uid} />
+                        </>)}
+                        <div className="mt-4 space-y-3">
+                            <Button onClick={() => goToScreen('DRIVER_WELCOME')}>आगे बढ़ें</Button>
+                            <Button variant="danger" onClick={logout}>लॉग आउट</Button>
+                        </div>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_WELCOME' && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white pointer-events-auto text-center">
+                        {profile && profile.approved ? <CheckCircle /> : <ClockIcon />}
+                        <h2 className="text-2xl font-bold mt-4 mb-2">{profile && profile.approved ? 'आप मंज़ूर हो चुके हैं' : 'मंज़ूरी का इंतज़ार'}</h2>
+                        <p className="text-gray-500 mb-8">{profile && profile.approved ? 'अब आप ऑनलाइन होकर बुकिंग ले सकते हैं।' : 'एडमिन आपके दस्तावेज़ जाँचकर आपका खाता चालू करेगा। तब तक ऐप खुला रख सकते हैं।'}</p>
+                        <div className="w-full space-y-3">
+                            <Button onClick={async () => { const p = await must(sb.from('profiles').select().eq('id', uid).single()); me.current = p; setProfile(p); if (p.approved) await enter(p); else alert('अभी मंज़ूरी नहीं मिली'); }}>स्थिति जाँचें</Button>
+                            <Button variant="secondary" onClick={() => goBack()}>दस्तावेज़ देखें</Button>
+                        </div>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_PROFILE' && (
+                <ScreenWrapper>
+                    <div className="p-6 flex-1 overflow-y-auto bg-white pt-16 pointer-events-auto">
+                        <h2 className="text-2xl font-bold mb-4">ड्राइवर प्रोफ़ाइल</h2>
+                        <div className="p-4 bg-gray-50 rounded-xl border mb-3">
+                            <p className="font-bold text-lg">{profile && profile.name}</p>
+                            <p className="text-gray-500">{profile && profile.phone}</p>
+                            <p className="text-sm mt-1">गाड़ी: {rates.find((r) => r.vehicle === (profile && profile.vehicle))?.label || '—'} · {profile && profile.approved ? 'मंज़ूर' : 'मंज़ूरी बाकी'}</p>
+                        </div>
+                        <div className="p-4 bg-green-50 rounded-xl border border-green-200 mb-3"><p className="text-sm text-gray-600">अब तक की कमाई (कमीशन और GST के बाद)</p><p className="text-2xl font-black">₹{earned.toFixed(2)}</p></div>
+                        {uid && (<>
+                            <h3 className="font-bold mb-2">दस्तावेज़</h3>
+                            <DocUpload label="आपकी फ़ोटो" path="photo" uid={uid} />
+                            <DocUpload label="ड्राइविंग लाइसेंस" path="licence" uid={uid} />
+                            <DocUpload label="गाड़ी का RC" path="rc" uid={uid} />
+                        </>)}
+                        {historyList}
+                        <div className="mt-4"><Button variant="danger" onClick={logout}>लॉग आउट</Button></div>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_DASHBOARD' && (
+                <ScreenWrapper transparent>
+                    <div className="p-4 flex justify-between items-center pointer-events-auto">
+                        <div className="bg-white/95 px-3 py-2 rounded-xl shadow w-36"><AppLogo /></div>
+                        <div className="flex items-center space-x-3">
+                            <div className="bg-white px-3 py-2 rounded-full shadow flex items-center space-x-2">
+                                <span className="text-xs font-bold">{online ? 'ONLINE' : 'OFFLINE'}</span>
+                                <div onClick={() => toggleOnline().catch((e) => alert(errText(e)))} className={`w-14 h-7 rounded-full flex items-center px-1 cursor-pointer transition ${online ? 'bg-green-500' : 'bg-gray-300'}`}>
+                                    <div className={`w-5 h-5 bg-white rounded-full shadow-md transform transition ${online ? 'translate-x-7' : 'translate-x-0'}`}></div>
+                                </div>
+                            </div>
+                            <div onClick={() => goToScreen('DRIVER_PROFILE')} className="w-10 h-10 bg-white rounded-full shadow flex items-center justify-center cursor-pointer"><UserIcon /></div>
+                        </div>
+                    </div>
+                    <div className="mt-auto bg-white rounded-t-3xl shadow-[0_-8px_30px_rgba(0,0,0,0.15)] p-4 pointer-events-auto max-h-[60%] overflow-y-auto hide-scrollbar">
+                        {profile && !profile.approved ? (
+                            <div className="text-center py-6"><ClockIcon /><h3 className="font-bold mt-2">मंज़ूरी बाकी है</h3><p className="text-sm text-gray-500">एडमिन के मंज़ूर करने के बाद ही बुकिंग दिखेंगी।</p></div>
+                        ) : !online ? (
+                            <div className="text-center py-6"><div className="text-4xl mb-2">💤</div><h3 className="font-bold">आप ऑफ़लाइन हैं</h3><p className="text-sm text-gray-500">बुकिंग पाने के लिए ऑनलाइन हों। ऐप खुला और स्क्रीन चालू रखें।</p></div>
+                        ) : offers.length === 0 ? (
+                            <div className="text-center py-6"><div className="w-10 h-10 border-4 border-orange-200 border-t-orange-500 rounded-full animate-spin mx-auto mb-3"></div><p className="font-bold">नई बुकिंग का इंतज़ार…</p><p className="text-xs text-gray-500">आपकी गाड़ी और 10 km के अंदर की बुकिंग यहाँ आएँगी।</p></div>
+                        ) : offers.map((o) => (
+                            <div key={o.booking_id} className="border border-orange-200 rounded-2xl p-3 mb-3 bg-orange-50">
+                                <p className="font-bold text-lg mb-1">नई बुकिंग</p>
+                                <p className="text-sm text-gray-700 mb-3">{o.info}</p>
+                                <div className="grid grid-cols-2 gap-3">
+                                    <Button variant="secondary" onClick={async () => { setOffers((l) => l.filter((x) => x.booking_id !== o.booking_id)); }}>छोड़ें</Button>
+                                    <Button onClick={() => acceptOffer(o.booking_id)}>स्वीकार करें</Button>
+                                </div>
+                            </div>
+                        ))}
+                        <p className="text-center text-xs text-gray-400 mt-1">कमाई: ₹{earned.toFixed(2)}</p>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_NAVIGATION' && booking && (
+                <ScreenWrapper transparent>
+                    <div className="mt-auto p-4 pointer-events-auto">
+                        {tripCard(<>
+                            <a target="_blank" rel="noreferrer" href={`https://www.google.com/maps/dir/?api=1&destination=${booking.pickup.lat},${booking.pickup.lng}`} className="block text-center text-blue-700 font-bold underline py-2">पिकअप का रास्ता खोलें</a>
+                            <Button onClick={advanceTrip}>पिकअप पर पहुँच गया</Button>
+                            <div className="mt-2"><Button variant="danger" onClick={cancelTrip}>बुकिंग छोड़ें</Button></div>
+                        </>)}
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_OTP_VERIFICATION' && booking && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white pointer-events-auto text-center">
+                        <h2 className="text-2xl font-bold mb-2">ट्रिप शुरू करें</h2>
+                        <p className="text-gray-500 mb-6">ग्राहक से 4 अंकों का OTP माँगें, सामान लोड करें और शुरू करें।</p>
+                        <OtpInput length={4} value={codeIn} onChange={setCodeIn} />
+                        <div className="w-full pt-8 space-y-3">
+                            <Button onClick={advanceTrip} disabled={codeIn.replace(/\s/g, '').length < 4}>OTP जाँचें और शुरू करें</Button>
+                            <Button variant="danger" onClick={cancelTrip}>बुकिंग छोड़ें</Button>
+                        </div>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_DELIVERY_IN_PROGRESS' && booking && (
+                <ScreenWrapper transparent>
+                    <div className="mt-auto p-4 pointer-events-auto">
+                        {tripCard(<>
+                            <a target="_blank" rel="noreferrer" href={`https://www.google.com/maps/dir/?api=1&destination=${booking.dropoff.lat},${booking.dropoff.lng}`} className="block text-center text-blue-700 font-bold underline py-2">ड्रॉप का रास्ता खोलें</a>
+                            <p className="text-sm text-gray-600 mb-2">पहुँचकर सामान पाने वाले से डिलीवरी का 4 अंकों का OTP माँगें।</p>
+                            <OtpInput length={4} value={codeIn} onChange={setCodeIn} />
+                            <div className="mt-3"><Button variant="success" onClick={advanceTrip} disabled={codeIn.replace(/\s/g, '').length < 4}>डिलीवरी पूरी करें</Button></div>
+                        </>)}
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_DELIVERY_SUMMARY' && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white pointer-events-auto text-center">
+                        <CheckCircle />
+                        <h2 className="text-2xl font-bold mt-4 mb-2">डिलीवरी पूरी हुई</h2>
+                        <p className="text-gray-500 mb-2">अब तक की कुल कमाई</p>
+                        <p className="text-3xl font-black mb-8">₹{earned.toFixed(2)}</p>
+                        <Button onClick={() => goToScreen('DRIVER_THANK_YOU')}>आगे बढ़ें</Button>
+                    </div>
+                </ScreenWrapper>
+            )}
+
+            {currentScreen === 'DRIVER_THANK_YOU' && (
+                <ScreenWrapper>
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white pointer-events-auto text-center">
+                        <AppLogo className="w-64 mb-6" />
+                        <p className="text-gray-700 font-medium mb-10">भार Sarathi के साथ डिलीवरी के लिए धन्यवाद।</p>
+                        <Button onClick={() => { if (booking) store.set('done', booking.id); setBooking(null); resetToScreen('DRIVER_DASHBOARD'); setTimeout(refresh, 50); }}>अगली बुकिंग</Button>
+                    </div>
+                </ScreenWrapper>
+            )}
+        </div>
+    );
+};
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
